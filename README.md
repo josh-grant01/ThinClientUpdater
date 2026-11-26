@@ -1,1 +1,3 @@
-# NewRepo
+# HP Thin Client Updater
+THIS IS FOR HP THIN CLIENT T550 & T655 ONLY!!!  CAN BE SCRUBBED FOR OTHER MODELS.<br/>\
+## TRC Campus
