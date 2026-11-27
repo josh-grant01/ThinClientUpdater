@@ -5,7 +5,7 @@
     "JC": { "start": "02:00", "softMinutes": 240, "hardMinutes": 300, "jitterMin": 20}
   },
   "firmware": {
-    "enabled": false,
+    "enabled": true,
     "minMinutesRemaining": 45,
     "approvedBios": {
       "t550": "01.13 Rev.A",
