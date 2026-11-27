@@ -1,0 +1,15 @@
+{
+  "campuses": {
+    "NORTH": { "start": "23:00", "softMinutes": 300, "hardMinutes": 360, "jitterMin": 20 },
+    "SOUTH": { "start": "00:30", "softMinutes": 270, "hardMinutes": 330, "jitterMin": 20 }
+  },
+  "firmware": {
+    "enabled": false,
+    "minMinutesRemaining": 45,
+    "approvedBios": {
+      "t550": "<version>",
+      "t655": "<version>"
+    }
+  },
+  "edgeMsiUrl": ""
+}
