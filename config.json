@@ -1,15 +1,16 @@
 {
   "campuses": {
-    "NORTH": { "start": "23:00", "softMinutes": 300, "hardMinutes": 360, "jitterMin": 20 },
-    "SOUTH": { "start": "00:30", "softMinutes": 270, "hardMinutes": 330, "jitterMin": 20 }
+    "TRC": { "start": "23:00", "softMinutes": 300, "hardMinutes": 360, "jitterMin": 20 },
+    "SSC": { "start": "00:30", "softMinutes": 270, "hardMinutes": 330, "jitterMin": 20 },
+    "JC": { "start": "02:00", "softMinutes": 240, "hardMinutes": 300, "jitterMin": 20}
   },
   "firmware": {
     "enabled": false,
     "minMinutesRemaining": 45,
     "approvedBios": {
-      "t550": "<version>",
-      "t655": "<version>"
+      "t550": "01.13 Rev.A",
+      "t655": "01.15 Rev.A"
     }
   },
-  "edgeMsiUrl": ""
+  "edgeMsiUrl": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/c2bf670e-30a9-46a9-b0e2-9ec403428385/MicrosoftEdgeEnterpriseX64.msi"
 }
