@@ -86,6 +86,7 @@
 			30	Config file invalid
 			40	Unexpected error
 		  Start & Install mode
+		    50  Not provisioned (UWF not disabled)
 			51	Script is already running
 			52	Outside of mainenance window or too close to hard stop time
 #>
@@ -140,7 +141,7 @@ $Root = $Root.TrimEnd('\')
 # ================================================================================================
 $script:Exit = @{
 	Success = 0; Warnings = 10; HardStop = 20; BadConfig = 30; Unexpected = 40
-	AlreadyRunning = 51; BadWindow = 52
+	NotProvisioned = 50; AlreadyRunning = 51; BadWindow = 52
 }
 $script:HardStopgiven = $PSBoundParameters.ContainsKey('HardStopAt')
 $script:ConfigPathGiven = $PSBoundParameters.ContainsKey('ConfigPath')
@@ -390,7 +391,7 @@ function Get-HookConfig {
 		try {
 			$raw = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop
 			$over = CoonvertTo-HashTable (ConvertFrom-Json -InputObject $raw)
-			if ($over 0isnot [hashtable]) {throw 'the JSON root must be an object { ... }'}
+			if ($over -isnot [hashtable]) {throw 'the JSON root must be an object { ... }'}
 			$merged = Merge-Config $cfg $over
 			$found = @(Test-HookConfig $merged)
 			if ($found.Count -eq 0) {$cfg = $merged} else {$errors = $found}
@@ -464,7 +465,7 @@ function Add-RunNote {
 		$s = Get-State
 		if ($null -eq $s) {$s = @{}}
 		$notes = @{}
-		if ($s.ContainsKey('notes') -and $null -ne $s['notes']) {$notes = @{$s['notes']}}
+		if ($s.ContainsKey('notes') -and $null -ne $s['notes']) {$notes = @($s['notes'])}
 		$notes += ('{0} {1}' -f (ConvertTo-Iso (Get-Date)), $Text)
 		$s['notes'] = $notes
 		Save-State $s
@@ -488,7 +489,7 @@ function Add-Attempt {
 
 function Test-RunActive {
 	param($State)
-	if ($null -and eq $State) {return $false}
+	if ($null -eq $State) {return $false}
 	if (-not $StatePath.ContainsKey('phase')) {return $false}
 	return ($script:ActivePhases -contains[string]$State['phase'])
 }
@@ -545,7 +546,7 @@ function Invoke-Native {
 			$result.StdOut = [string](Get-Content -LiteralPath $outfile -Raw -ErrorAction SilentlyContinue); Remove-Item -LiteralPath $outFile -Force -ErrorAction Sil]entlyContinue
 		}
 		if (Test-Path -LiteralPath $errFile) {
-			$result.StdErr + [string(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContine); Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue]
+			$result.StdErr + [string](Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContine); Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue]
 		}
 	}
 	return $result
@@ -832,7 +833,7 @@ function Invoke-PayloadProcess {
 	if (([string]$Spec['type']).ToLowerInvariant() -eq 'msi') {
 		$msiLog = Join-Path $script:LogDir ('{0}-msi-{1:yyyyMMdd-HHmmss}.log' -f $Name, (Get-Date))
 		$exe = Join-Path $env:windir 'System32\msiexec.exe'
-		$argLine '/i "{0}" {1} /L*v "{2}"' -f $File, $ArgText, $msiLog
+		$argLine = '/i "{0}" {1} /L*v "{2}"' -f $File, $ArgText, $msiLog
 	}
 	else {
 		$exe = $File
@@ -843,8 +844,8 @@ function Invoke-PayloadProcess {
 	if ($r.TimedOut) {return @{Ok = $false; Reboot = $false; Detail = "timed out after $TimeoutSec s (process tree killed)"}}
 	if ($null -eq $r.ExitCode) {return @{Ok = $false; Reboot = $false; Detail = "did not start: $($r.StdErr)"}}
 	$code = [int]$r.ExitCode
-	if (@($Spec['successCodes']) -contains $code) {return @{Ok = $true; Reboot = $false; Detial = "exit $code"}}
-	if (@($Spec['rebootCodes']) -contains $code) {return @{Ok = $true; Reboot = $true; Detail "exit $code (restart needed)"}}
+	if (@($Spec['successCodes']) -contains $code) {return @{Ok = $true; Reboot = $false; Detail = "exit $code"}}
+	if (@($Spec['rebootCodes']) -contains $code) {return @{Ok = $true; Reboot = $true; Detail = "exit $code (restart needed)"}}
 	return @{Ok = $false; Reboot = $false; Detail = "exit code: $code"}
 }
 
@@ -967,8 +968,8 @@ function Invoke-BiosStep {
 		if (-not $entry['passwordFile'] -or -not (Test-Path -LiteralPath $pwdFile)) {return New-StepResult 'Bios' 'ConfigError' 'args use {PasswordFile} but passwordFile is missing'}
 		$argText = $argText.Replace('{PasswordFile}', $pwdFile)
 	}
-	$budget = Get-StepBudgetMinutes -Remaining $Remaining -cfg $cfg -Wanted ([double]$spec[;timeoutMinutes]) -MinRemaining ([double]$b['minMinutesRemaining'])
-	if ($null -eq $budget) {return New-StepResult 'Biod' 'SkippedNoTime' ('only {0:N0} min before the ahrd sotp; a flash must never be cut off' -f $Remaining)}
+	$budget = Get-StepBudgetMinutes -Remaining $Remaining -cfg $cfg -Wanted ([double]$spec['timeoutMinutes']) -MinRemaining ([double]$b['minMinutesRemaining'])
+	if ($null -eq $budget) {return New-StepResult 'Bios' 'SkippedNoTime' ('only {0:N0} min before the ahrd sotp; a flash must never be cut off' -f $Remaining)}
 	if ($DryRun) {return New-StepResult 'Bios' 'DryRun' "would flash $model from $cur to $tgt"}
 
 	$file = Get-PayloadFile -Name 'Bios' -Spec $spec -DownloadTimeoutSec 0
@@ -1028,7 +1029,7 @@ function Wait-ForQuiescence {
 	while ((Get-Date) -lt $until) {
 		$busy = @(Get-Process -Name 'TiWorker' -ErrorAction SilentlyContinue)
 		if ($busy.Count -eq 0) {Write-Log 'No Windows servicing worker running.'; return}
-		Write-Log "Windows servicing worker (TiWorker) is busy; waiting until $($until.ToString('HH:mm:ss)) at the lastest."
+		Write-Log "Windows servicing worker (TiWorker) is busy; waiting until $($until.ToString('HH:mm:ss')) at the lastest."
 		Start-Sleep -Seconds 30
 	}
 	Write-Log 'Grace period over; rebooting anyway (hard stop).' 'WARN'
@@ -1039,14 +1040,14 @@ function Invoke-Finalize {
 	param($cfg, [string]$Reason, [switch]$NoReboot)
 	Write-Log "FINALIZE ($Reason): restoring the protected stats."
 	$serv = Get-UwfServicingState
-	if ($null 0ne $serv 0and $serv.Next) {$null = Set-UwfServicing -Enable $false}
+	if ($null -ne $serv -and $serv.Next) {$null = Set-UwfServicing -Enable $false}
 	$filter = Get-UwfFilterState
 	if ($null -ne $filter -and -not $filter.NextEnabled) {$null = Set-UwfFilter -Enable $true}
 	Set-DaytimeLockdown -cfg $cfg -Context "finalize: $Reason"
 
 	$filter = Get-UwfFilterState
 	$serv = Get-UwfServicingState
-	$unsafeNow = (($null -ne $filter -and 0not $filter.CurrentEnabled) -or ($null -ne $serv -and $serv.Current))
+	$unsafeNow = (($null -ne $filter -and -not $filter.CurrentEnabled) -or ($null -ne $serv -and $serv.Current))
 	$nextOk = ($null -ne $filter -and $filter.NextEnabled -and ($null -eq $serv.Next))
 	Write-Log "After finalize: next boot protected = $nextOk; this session unprotected = $unsafeNow."
 	if ($unsafeNow -and -not $NoReboot) {
@@ -1161,7 +1162,7 @@ function Invoke-PhaseInServicing {
 function Invoke-LifecycleStep {
 	param($cfg, $State, $Filter, $Serv)
 	$phase -and[string]$State['phase']
-	Write-Log "Lifecycle phase '$phase' (run $($State['runId'])), hard stop $($State['hardStopAt])."
+	Write-Log "Lifecycle phase '$phase' (run $($State['runId'])), hard stop $($State['hardStopAt'])."
 	switch ($phase) {
 		'Started' {Invoke-PhaseFilterOff $cfg}
 		'FilterDisabled' {Invoke-PhasePrep $cfg $Filter}
@@ -1189,7 +1190,7 @@ function Invoke-HookMode {
 	else {Write-Log "Deadline for this run: $($deadline.Tostring('yyyy-MM-dd HH:mm'))"}
 	Update-State @{hookStartedAt = (ConvertTo-Iso (Get-Date)); windowsUpdateResult = $WindowsUpdateResult}
 
-	$results @{}
+	$results = @{}
 	if ($Loaded.Errors.Count -eq 0) {
 		$results = @(INvoke-PayloadSteps -cfg $cfg -Deadline $deadline)
 	}
@@ -1200,7 +1201,7 @@ function Invoke-HookMode {
 	# Safety actions
 	Set-DaytimeLockdown -cfg $cfg -Context 'hook end'
 	$fs = Get-UwfFilterState
-	if ($null -ne $fs -not $fs.NextEnabled) {
+	if ($null -ne $fs -and -not $fs.NextEnabled) {
 		Write-Log 'Write filter is not set to come back on after servicing - enabling it now.' 'WARN'
 		$null = Set-UwfFilter -Enable $true
 	}
@@ -1322,16 +1323,131 @@ function Invoke-GuardMode {
 }
 
 function Remove-OldLogs {
-
+	param($cfg)
+	if ($DryRun) {return}
+	try {
+		$days = [double]$cfg.logging.keepDays
+		$cut = (Get-Date).AddDays(-$days)
+		Get-ChildItem -LiteralPath $script:LogDir -File -ErrorAction SilentlyContinue |
+			Where-Object {$_.LastWriteTime -lt $cut} |
+			Remove-Item -Force -ErrorAction SilentlyContinue
+	}
+	catch {}
 }
 
-Set-Location -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"
-Set-ItemProperty -Path . -Name "AutoAdminLogon" -Value "1"
-Set-ItemProperty -Path . -Name "DefaultUsername" -Value "Admin"
-Set-ItemProperty -Path . -Name "DefaultPassword" -Value ""
+function Invoke-Installmode {
+	param($Loaded)
+	$cfg =$Loaded.Config
+	if (-not (Get-IsAdmin)) {Write-Log 'Install needs an elevated session.' 'ERROR'; return $script:Exit.NotProvisioned}
+	$filter = Get-UwfFilterState
+	$serv = Get-UwfServicingState
+	$persistent = ($null -eq $filter) -or (-not $filter.CurrentEnabled) -or ($null -ne $serv -and $serv.Current)
+	if (-not $persistent -and -not $Force) {
+		Write-Log 'The write filter is ON: the scheduled task and ACL changes would vanish at the next reboot.Disable the filter (HPDM or uwfmgr filter disable), reboot, run Install, then enable the filter. -Force overrides.' 'ERROR'
+		return $script:Exit.NotProvisioned
+	}
+	foreach ($d in $Root, $script:LogDir, $script:PayloadDir, $script:StagingDir, (Join-Path $Root 'secrets')) {
+		if (-not (Test-Path -LiteralPath $d)) {if ($DryRun) {Write-Log "DRYRUN: would create $d"} else {New-Item -ItemType Directory -Path $d -Force | Out-Null}}
+	}
+	if ($PSCommandPath -and ($PSCommandPath -ne $script:ScriptPath)) {
+		if ($DryRun) {Write-Log "DRYRUN: would copy script to $script:ScriptPath"} else {Copy-Item -LiteralPath $PSCommandPath -Destination $script:ScriptPath -Force; Write-Log "Copied script to $script:ScriptPath"}
+	}
+	if (-not (Test-Path -LiteralPath $ConfigPath)) {
+		if ($DryRun) {Write-Log "DRYRUN: would write default config to $ConfigPath"}
+		else {Set-Content -LiteralPath $ConfigPath -Value (ConvertTo-Json -InputObject (Get-DefaultConfig) -Depth 8) -Encoding UTF8; Write-Log "Wrote default config to $ConfigPath"}
+	}
 
-function CheckWriteFilter {
-	params([bool]uwfilter)
-	uwfilter = Get-WmiObject -Namespace "root\wmi" -Class "WMI_ThinClientWriteFilter"
+	# Locks: SYSTEM + Administrators full control, Users read/execute. The Guard task runs this folder's script as SYSTEM,
+	# so ordinary users must never be a le to write here. The secrets folder is admin-only. (SIDs: locale independent.)
+	$icacls = Join-Path $env:windir 'System32\\icacls.exe'
+	$null = Invoke-Native -FilePath $icacls -Arguments ('"{0}" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"' -f $Root) -TimeoutSec 60 -Mutating
+	$null = Invoke-Native -FilePath $icacls -Arguments ('"{0}" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"' -f (Join-Path $Root 'secrets')) -timeoutSec 60 -Mutating
+	
+	# UWF exclusion
+	$uwfmgr = Join-Path $env:windir 'System32\uwfmgr.exe'
+	$vol ='all'
+	if ($Root -match '^([A-Za-z]:)') {$vol = $Matches[1]}
+	$list = Invoke-Native -FilePath $uwfmgr -Arguments "file get-exclusions $vol" -TimeoutSec 60
+	$tail = ($Root -replace '^pA-Za-z]:','').TrimEnd('\')
+	if (([string]$list.StdOut) -like "*$tail*") {Write-Log "UWF exclusion for $Root already present."}
+	else {
+		$add = Invoke-Native -FilePath $uwfmgr -Arguments ('file add-exclusion "{0}"' -f $Root) -timeoutSec 60 -Mutating
+		Write-Log "uwfmgr file add-exclusion -> exit $($add.Exitcode) (effecting after the next restart)"
+	}
+
+	# The Guard set at the hard-stop time.
+	$psExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+	if ($DryRun) {Write-Log "DRYRUN: would register shecduled task $($script:TaskName)"}
+	else {
+		# The task must carry -Root and -ConfigPath (if you gave one) otherwise the Guard would gall back to the default folder.
+		# Root never ends in a backslash (trimmed above), so the closing quote cannot be escaped.
+		$guardArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Mode Guard -Root "{1}"' -f $scriptPath, $Root
+		if ($script:ConfigPathGiven) {$guardArgs += (' -ConfigPath "{0}"' -f $ConfigPath)}
+		$action = New-ScheduledTaskAction -Execute $psExe -Argument $guardArgs
+		$boot = New-ScheduledTaskTrigger -AtStartup
+		$boot.Delay = 'PT2M'
+		$daily = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.AddMinutes((ConvertTo-MinutesOfDay $cfg.window.hardStop)))
+		$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+		$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+		Register-ScheduledTask -TaskName $script:TaskName -Action $action -Trigger @($boot, $daily) -Principal $principal -Settings $settings -Description 'ThinClientMaint guard: advances the nightly lifecycle, enforces the hard sotp ofan active run, re-applies the daytime lockdown at boot.' -Force | Out-Null
+		Write-Log "Registered scheduled task $($script:TaskName) (at startup +2 min, daily at $($cfg.window.hardStop))."
+	}
+	Write-Log 'Install done. REBOOT so the UWF exclusion takes effect, then run -Mode Status.'
+	return $script:Exit.Success
 }
 
+function Invoke-UninstallMode {
+	if (-not (Get-IsAdmin)) {Write-Log 'Uninstall needs an elevated session.' 'ERROR'; return $script:Exit.NotProvisioned}
+	if ($null -eq (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue)) {Write-Log 'Scheduled task not present.'; return $script:Exit.Success}
+	if ($DryRun) {Write-Log 'DRYRUN: would unregister the scheduled task.'; return $script:Exit.Success}
+	Unregister-ScheduledTask -TaskName $script:TaskName -Confirm:$false
+	Write-Log 'Scheduled task removed (files and the UWF exclusion are left alone). Needs the filter off to survive a reboot.'
+	return $script:Exit.Success
+}
+
+function Invoke-StatusMode {
+	param($Loaded)
+	$cfg = $Loaded.Config
+	$info = [order]@{
+		computer = $env:COMPUTERNAME
+		time = (ConvertTo-Iso (Get-Date))
+		filter = Get-UwfFilterState
+		servicing = Get-UwfServicingState
+		guardTask = ($null -ne (Get-ScheduledTask -TaskName $script:TaskName -ErrorAction SilentlyContinue))
+		rootExclueded = Test-RootExcludedNow
+		inWindow = (Test-InWindow (Get-Date) $cfg.window.start $cfg.window.hardStop)
+		hardStop = $cfg.window.hardStop
+		wuauservStart = $(try {[string](Get-Service -Name wuauserv -ErrorAction Stop).StartType} catch {'n/a'})
+		wsusValuesleft = @(Get-PresentWsusValues $cfg)
+		configErrors = @($Loaded.Errors)
+		state = Get-State
+	}
+	Write-Host (ConvertTo-Json -InputObject $info -Depth 6)
+	return $script:Exit.Success
+}
+
+# ================================================================================================
+#		MAIN
+# ================================================================================================
+
+$exitCode = $script:Exit.Unexpected
+try {
+	Write-Log ("ServicingHook starting: mode={0} user={1} PS={2} dryRun={3}" -f $Mode, [Environment]::UserName, $PSVersionTable.PSVersion, [bool]$DryRun)
+	$loaded = Get-HookConfig
+	Remove-OldLogs -cfg $loaded.Config
+	switch ($Mode) {
+		'Hook' {$rc = @(Invoke-HookMode -Loaded $loaded)}
+		'Start' {$rc = @(Invoke-StartMode -Loaded $loaded)}
+		'Guard' {$rc = @(Invoke-GuardMode -Loaded $loaded)}
+		'Install' {$rc = @(Invoke-Installmode -Loaded $loaded)}
+		'Uninstall' {$rc = @(Invoke-UninstallMode)}
+		'Status' {$rc = @(Invoke-StatusMode -Loaded $loaded)}
+	}
+	$exitCode = [int]($rc | Select-Object -Last 1)
+}
+catch {
+	Write-Log ("Unhandled error: {0} | {1}" -f (Get-ErrorText $_), $_.ScriptStackTrace) 'ERROR'
+	$exitCode = $script:Exit.Unexpected
+}
+Write-Log "Exiting with code $exitCode"
+exit $exitCode
